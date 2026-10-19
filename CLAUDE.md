@@ -1,6 +1,6 @@
 # Mitchell OS
 
-Mitchell OS is the Mitchell household's private "grab bag" app (Laravel 13, Livewire 4 single-file pages, Flux UI, Pest, SQLite). It runs on a Mac at home, and several household members log in. Its core is Claude, run through the `claude -p` CLI on the Mac's signed-in subscription login (`App\Services\Claude\ClaudeCli`; every run is logged as a `ClaudeRun`, and there are no spending caps).
+Mitchell OS is the Mitchell household's private "grab bag" app (Laravel 13, Livewire 4 single-file pages, Flux UI, Pest, MySQL via DBngin). It runs on a Mac at home, and several household members log in. Its core is Claude, run through the `claude -p` CLI on the Mac's signed-in subscription login (`App\Services\Claude\ClaudeCli`; every run is logged as a `ClaudeRun`, and there are no spending caps).
 
 **Features:**
 - **Chat** at /chat. Conversations are private per user, and replies run in the queued `AnswerChatMessage` job so they survive leaving the page. Chat has web search, read/add access to the family's Skylight calendar, and a local `household` MCP server (`app/Mcp`, laravel/mcp). That server gives chat the meal plan, shopping lists, recipes, household notes and shared calendars.
@@ -20,6 +20,6 @@ Mitchell OS is the Mitchell household's private "grab bag" app (Laravel 13, Live
 - **Language:** use US English everywhere.
 - **Food rules:** the household eats no seafood. Every feature that suggests food must include `HouseholdSetting::foodRulesPrompt()` and `HouseholdNote::prompt()`.
 - **Commits:** go straight to `main`.
-- **Runtime:** the app needs a queue worker running (`composer run dev` starts one).
+- **Runtime:** Herd serves the app at http://mitchell-os.test, and the database is MySQL (`mitchell_os`) in DBngin. The app also needs a queue worker running (`php artisan queue:listen --tries=1 --timeout=0`, the `queue` process in Solo).
 
 @AGENTS.md
