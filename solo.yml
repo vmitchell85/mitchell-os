@@ -3,7 +3,7 @@ processes:
   queue:
     command: php artisan queue:listen --tries=1 --timeout=0
     working_dir: null
-    auto_start: false
+    auto_start: true
     auto_restart: false
     restart_when_changed: []
     env: {}
