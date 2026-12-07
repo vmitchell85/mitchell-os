@@ -17,10 +17,11 @@ use Illuminate\Support\Carbon;
  * @property int|null $claude_run_id
  * @property MessageRole $role
  * @property string $content
+ * @property string|null $request_id The client's ID for the send, so a retried request doesn't post the message twice.
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
-#[Fillable(['role', 'content', 'claude_run_id'])]
+#[Fillable(['role', 'content', 'request_id', 'claude_run_id'])]
 #[Touches(['conversation'])]
 class Message extends Model
 {

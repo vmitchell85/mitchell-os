@@ -42,18 +42,18 @@ new #[Title('Chat')] class extends Component {
             'prompt' => ['required', 'string', 'max:20000'],
         ]);
 
-        if ($this->isReplying()) {
-            $this->addError('prompt', __('Wait for Claude to finish replying.'));
-
-            return;
-        }
-
         if ($this->conversation === null) {
             $this->conversation = Auth::user()->conversations()->create([
                 'title' => Str::limit($validated['prompt'], 60),
             ]);
 
             $this->js('history.replaceState(history.state, "", '.json_encode(route('chat', $this->conversation)).')');
+        }
+
+        if (! ReplyProgress::for($this->conversation)->claim()) {
+            $this->addError('prompt', __('Wait for Claude to finish replying.'));
+
+            return;
         }
 
         $this->conversation->messages()->create([
@@ -63,7 +63,7 @@ new #[Title('Chat')] class extends Component {
 
         $this->reset('prompt');
 
-        $this->answer();
+        AnswerChatMessage::dispatch($this->conversation);
     }
 
     /**
@@ -71,11 +71,13 @@ new #[Title('Chat')] class extends Component {
      */
     public function retry(ReplyToConversation $replyToConversation): void
     {
-        if ($this->conversation === null || $this->isReplying() || $replyToConversation->unansweredMessage($this->conversation) === null) {
+        if ($this->conversation === null || $replyToConversation->unansweredMessage($this->conversation) === null) {
             return;
         }
 
-        $this->answer();
+        if (ReplyProgress::for($this->conversation)->claim()) {
+            AnswerChatMessage::dispatch($this->conversation);
+        }
     }
 
     /**
@@ -115,18 +117,6 @@ new #[Title('Chat')] class extends Component {
     public function conversations(): Collection
     {
         return Auth::user()->conversations()->latest('updated_at')->limit(50)->get(['id', 'title', 'updated_at']);
-    }
-
-    protected function answer(): void
-    {
-        ReplyProgress::for($this->conversation)->begin();
-
-        AnswerChatMessage::dispatch($this->conversation);
-    }
-
-    protected function isReplying(): bool
-    {
-        return $this->conversation !== null && ReplyProgress::for($this->conversation)->isReplying();
     }
 }; ?>
 

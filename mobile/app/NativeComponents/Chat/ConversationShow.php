@@ -5,15 +5,17 @@ namespace App\NativeComponents\Chat;
 use App\NativeComponents\Chat\Concerns\CallsChatApi;
 use App\Services\Api\ApiClient;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Str;
 use Illuminate\View\View;
 use Native\Mobile\Attributes\Poll;
 use Native\Mobile\Edge\NativeComponent;
 
 /**
- * One conversation. The API answers a message while the request is open, so
- * sending happens on the next poll tick (letting the "thinking" indicator
- * paint first). If the request times out, Claude still finishes on the
- * server and we poll the conversation until its reply lands.
+ * One conversation. Sending happens on the next poll tick (letting the
+ * "thinking" indicator paint first). The server answers in the background,
+ * so we then poll the conversation until its reply lands or it reports
+ * that Claude failed. If the send itself times out, the server still has
+ * the message, so we poll the same way.
  */
 class ConversationShow extends NativeComponent
 {
@@ -35,6 +37,9 @@ class ConversationShow extends NativeComponent
 
     /** Text waiting to be sent on the next tick. */
     public string $pendingText = '';
+
+    /** Identifies the send, so the server never saves the same message twice. */
+    public string $pendingRequestId = '';
 
     /** Whether the next tick should retry the reply to the last message. */
     public bool $retrying = false;
@@ -83,6 +88,7 @@ class ConversationShow extends NativeComponent
         }
 
         $this->pendingText = $text;
+        $this->pendingRequestId = (string) Str::uuid();
         $this->draft = '';
         $this->error = '';
         $this->canRetry = false;
@@ -155,9 +161,11 @@ class ConversationShow extends NativeComponent
                 return $api->post("/conversations/{$this->conversationId}/reply");
             }
 
+            $send = ['message' => $text, 'request_id' => $this->pendingRequestId];
+
             return $this->conversationId === null
-                ? $api->post('/conversations', ['message' => $text])
-                : $api->post("/conversations/{$this->conversationId}/messages", ['message' => $text]);
+                ? $api->post('/conversations', $send)
+                : $api->post("/conversations/{$this->conversationId}/messages", $send);
         });
 
         if ($response === null) {
@@ -168,7 +176,7 @@ class ConversationShow extends NativeComponent
 
         if ($response->successful()) {
             $this->applyConversation($response->json('data', []));
-            $this->waiting = false;
+            $this->waiting = ! $this->settle($response->json('data', []));
 
             return;
         }
@@ -224,9 +232,7 @@ class ConversationShow extends NativeComponent
         if ($response?->successful()) {
             $this->applyConversation($response->json('data', []));
 
-            $last = end($this->messages);
-
-            if ($last !== false && $last['role'] === 'assistant') {
+            if ($this->settle($response->json('data', []))) {
                 $this->waiting = false;
 
                 return;
@@ -238,6 +244,26 @@ class ConversationShow extends NativeComponent
             $this->canRetry = true;
             $this->error = 'Claude is taking longer than expected.';
         }
+    }
+
+    /**
+     * Whether the reply is finished with: answered, or failed with a reason
+     * worth showing alongside a retry.
+     *
+     * @param  array<string, mixed>  $conversation
+     */
+    protected function settle(array $conversation): bool
+    {
+        if (($conversation['reply_error'] ?? null) !== null) {
+            $this->canRetry = true;
+            $this->error = (string) $conversation['reply_error'];
+
+            return true;
+        }
+
+        $last = end($this->messages);
+
+        return ! ($conversation['replying'] ?? false) && $last !== false && $last['role'] === 'assistant';
     }
 
     protected function discardUnsentMessage(string $text): void

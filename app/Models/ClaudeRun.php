@@ -56,6 +56,22 @@ class ClaudeRun extends Model
         return $this->belongsTo(User::class);
     }
 
+    /**
+     * Mark failed the runs still "running" well after the CLI's own timeout,
+     * which a crash or a killed queue worker cut off before they could
+     * record how they ended.
+     */
+    public static function failAbandoned(): int
+    {
+        return static::query()
+            ->where('status', ClaudeRunStatus::Running)
+            ->where('created_at', '<', now()->subSeconds((int) config('claude.timeout') + 300))
+            ->update([
+                'status' => ClaudeRunStatus::Failed,
+                'error' => 'Interrupted before it finished.',
+            ]);
+    }
+
     public function markSucceeded(ClaudeResult $result): void
     {
         $this->update([

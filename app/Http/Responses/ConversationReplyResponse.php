@@ -2,27 +2,39 @@
 
 namespace App\Http\Responses;
 
-use App\Actions\Chat\ReplyToConversation;
+use App\Actions\Chat\ReplyProgress;
 use App\Http\Resources\ConversationResource;
 use App\Http\Resources\MessageResource;
 use App\Models\Conversation;
-use App\Services\Claude\ClaudeException;
-use App\Services\Claude\StreamEvent;
-use App\Services\Claude\StreamEventType;
+use App\Services\Claude\MessageRole;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Sleep;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * Claude's reply to the latest message in a conversation, either as JSON
- * once it's finished or, when the request asks to stream, as server-sent
- * events: `conversation`, then `status` and `text` as Claude works, then
- * `done` with the saved message or `error`.
+ * A conversation whose reply is written by the queued AnswerChatMessage job,
+ * so it never depends on the request staying open. As JSON, it's returned
+ * at once, with `replying` and `reply_error` saying where the reply is. When
+ * the request asks to stream, it follows the job as server-sent events:
+ * `conversation`, then `status` and `text` as Claude works, then `done` with
+ * the saved message or `error`.
  */
 class ConversationReplyResponse implements Responsable
 {
+    /**
+     * How often the stream checks on the reply.
+     */
+    public const int PollMilliseconds = 250;
+
+    /**
+     * How often an idle stream sends a comment, so proxies don't close it
+     * while Claude is busy with a tool.
+     */
+    public const int KeepAliveSeconds = 15;
+
     public function __construct(
         protected Conversation $conversation,
         protected int $status = Response::HTTP_OK,
@@ -35,54 +47,71 @@ class ConversationReplyResponse implements Responsable
      */
     public function toResponse($request): Response
     {
-        $replyToConversation = app(ReplyToConversation::class);
-
-        // Finish and save the reply even if the app disconnects, so it can fetch it later.
-        ignore_user_abort(true);
-
-        return $request->boolean('stream')
-            ? $this->streamed($request, $replyToConversation)
-            : $this->json($request, $replyToConversation);
+        return $request->boolean('stream') ? $this->streamed($request) : $this->json($request);
     }
 
-    protected function json(Request $request, ReplyToConversation $replyToConversation): JsonResponse
+    protected function json(Request $request): JsonResponse
     {
-        try {
-            $replyToConversation->handle($this->conversation);
-        } catch (ClaudeException $exception) {
-            report($exception);
-
-            return response()->json([
-                'message' => $exception->getMessage(),
-                'conversation_id' => $this->conversation->id,
-            ], Response::HTTP_BAD_GATEWAY);
-        }
-
         return (new ConversationResource($this->conversation->load(['messages' => fn ($query) => $query->oldest('id')])))
             ->response($request)
             ->setStatusCode($this->status);
     }
 
-    protected function streamed(Request $request, ReplyToConversation $replyToConversation): StreamedResponse
+    protected function streamed(Request $request): StreamedResponse
     {
-        return response()->stream(function () use ($request, $replyToConversation): void {
+        return response()->stream(function () use ($request): void {
             $this->send('conversation', ['id' => $this->conversation->id, 'title' => $this->conversation->title]);
 
-            try {
-                $reply = $replyToConversation->handle($this->conversation, function (StreamEvent $event): void {
-                    match ($event->type) {
-                        StreamEventType::TextDelta => $this->send('text', ['text' => $event->text]),
-                        StreamEventType::ToolUse => $this->sendToolUse($event->toolName),
-                    };
-                });
-            } catch (ClaudeException $exception) {
-                report($exception);
-                $this->send('error', ['message' => $exception->getMessage()]);
+            $progress = ReplyProgress::for($this->conversation);
+            $sentText = '';
+            $sentStatus = null;
+            $lastSentAt = microtime(true);
+            $deadline = microtime(true) + (int) config('claude.timeout') + 60;
 
-                return;
+            while (true) {
+                $current = $progress->get();
+
+                if ($current === null) {
+                    $this->finish($request, $sentText);
+
+                    return;
+                }
+
+                if ($current['error'] !== null) {
+                    $this->send('error', ['message' => $current['error']]);
+
+                    return;
+                }
+
+                if ($current['status'] !== null && $current['status'] !== $sentStatus) {
+                    $this->send('status', ['text' => $current['status']]);
+                    $sentStatus = $current['status'];
+                    $lastSentAt = microtime(true);
+                }
+
+                if (strlen($current['text']) > strlen($sentText) && str_starts_with($current['text'], $sentText)) {
+                    $this->send('text', ['text' => substr($current['text'], strlen($sentText))]);
+                    $sentText = $current['text'];
+                    $lastSentAt = microtime(true);
+                }
+
+                if (microtime(true) - $lastSentAt >= self::KeepAliveSeconds) {
+                    $this->write(": keep-alive\n\n");
+                    $lastSentAt = microtime(true);
+                }
+
+                if (connection_aborted()) {
+                    return;
+                }
+
+                if (microtime(true) >= $deadline) {
+                    $this->send('error', ['message' => __('Claude is taking longer than expected. The reply will still be saved if it finishes.')]);
+
+                    return;
+                }
+
+                Sleep::for(self::PollMilliseconds)->milliseconds();
             }
-
-            $this->send('done', $reply === null ? ['message' => null] : ['message' => (new MessageResource($reply))->resolve($request)]);
         }, $this->status, [
             'Content-Type' => 'text/event-stream',
             'Cache-Control' => 'no-cache',
@@ -91,13 +120,24 @@ class ConversationReplyResponse implements Responsable
     }
 
     /**
-     * Say what Claude is doing, and break the text so what it wrote before
-     * the tool call doesn't run into what it writes after.
+     * The job has finished: send the saved reply, including any text this
+     * stream didn't see being written, or say why there isn't one.
      */
-    protected function sendToolUse(?string $toolName): void
+    protected function finish(Request $request, string $sentText): void
     {
-        $this->send('status', ['text' => ReplyToConversation::toolStatus($toolName)]);
-        $this->send('text', ['text' => "\n\n"]);
+        $reply = $this->conversation->messages()->latest('id')->first();
+
+        if ($reply?->role !== MessageRole::Assistant) {
+            $this->send('error', ['message' => __('The reply was interrupted. Try again.')]);
+
+            return;
+        }
+
+        if ($sentText === '') {
+            $this->send('text', ['text' => $reply->content]);
+        }
+
+        $this->send('done', ['message' => (new MessageResource($reply))->resolve($request)]);
     }
 
     /**
@@ -105,7 +145,12 @@ class ConversationReplyResponse implements Responsable
      */
     protected function send(string $event, array $data): void
     {
-        echo "event: {$event}\ndata: ".json_encode($data, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)."\n\n";
+        $this->write("event: {$event}\ndata: ".json_encode($data, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)."\n\n");
+    }
+
+    protected function write(string $output): void
+    {
+        echo $output;
 
         if (ob_get_level() > 0) {
             ob_flush();

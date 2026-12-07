@@ -8,6 +8,7 @@ use App\Models\Conversation;
 use App\Services\Claude\ClaudeException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Throwable;
 
 /**
@@ -31,6 +32,17 @@ class AnswerChatMessage implements ShouldQueue
     public function __construct(public Conversation $conversation)
     {
         $this->timeout = (int) config('claude.timeout') + 30;
+    }
+
+    /**
+     * Never answer the same conversation twice at once, which would post two
+     * replies and resume one Claude session from two processes.
+     *
+     * @return list<object>
+     */
+    public function middleware(): array
+    {
+        return [(new WithoutOverlapping((string) $this->conversation->id))->dontRelease()->expireAfter($this->timeout)];
     }
 
     public function handle(ReplyToConversation $replyToConversation): void

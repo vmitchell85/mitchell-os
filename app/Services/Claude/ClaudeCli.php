@@ -192,7 +192,8 @@ class ClaudeCli
 
     /**
      * Log the run before it starts and record how it ended, so every call
-     * shows up in the household's spend, including ones that fail.
+     * shows up in the household's spend, including ones that fail. Runs an
+     * earlier process never finished are closed off first.
      *
      * @param  Closure(): array<string, mixed>  $execute  Runs the CLI and returns its successful `result` event.
      *
@@ -200,6 +201,8 @@ class ClaudeCli
      */
     protected function recorded(ClaudeRequest $request, Closure $execute): ClaudeResult
     {
+        ClaudeRun::failAbandoned();
+
         $run = ClaudeRun::create([
             'user_id' => $request->user?->id,
             'feature' => $request->feature,

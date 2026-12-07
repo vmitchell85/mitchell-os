@@ -30,6 +30,24 @@ class ReplyProgress
     }
 
     /**
+     * Begin a reply unless one is already being written. The check and the
+     * begin happen under a lock, so the chat page and the API can't both
+     * start a reply to the same conversation.
+     */
+    public function claim(): bool
+    {
+        return Cache::lock($this->key().':claim', 10)->block(5, function (): bool {
+            if ($this->isReplying()) {
+                return false;
+            }
+
+            $this->begin();
+
+            return true;
+        });
+    }
+
+    /**
      * Show what Claude is doing, and break the text so what it wrote before
      * the tool call doesn't run into what it writes after.
      */

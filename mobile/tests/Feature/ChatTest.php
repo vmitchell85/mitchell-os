@@ -6,11 +6,19 @@ use App\Support\ChatMarkdown;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Native\Mobile\Testing\Native;
 
 function chatMessage(int $id, string $role, string $content, string $at = '2026-10-09T18:30:00.000000Z'): array
 {
     return ['id' => $id, 'role' => $role, 'content' => $content, 'created_at' => $at];
+}
+
+function replyState(array $conversation, bool $replying = false, ?string $error = null): array
+{
+    $conversation['data'] += ['replying' => $replying, 'reply_error' => $error];
+
+    return $conversation;
 }
 
 function chatConversation(array $messages, int $id = 7, string $title = 'Dinner ideas'): array
@@ -89,7 +97,48 @@ it('sends a message, shows it right away and then the reply', function () {
 
     Http::assertSent(fn (Request $request) => $request->method() === 'POST'
         && str_ends_with($request->url(), '/api/v1/conversations/7/messages')
-        && $request['message'] === 'Hi');
+        && $request['message'] === 'Hi'
+        && Str::isUuid($request['request_id']));
+});
+
+it('polls while the server writes the reply in the background', function () {
+    Http::fake([
+        '*/conversations/7/messages' => Http::response(replyState(chatConversation([chatMessage(1, 'user', 'Hi')]), replying: true), 202),
+        '*/conversations/7' => Http::sequence()
+            ->push(chatConversation([]))
+            ->push(replyState(chatConversation([chatMessage(1, 'user', 'Hi')]), replying: true))
+            ->push(replyState(chatConversation([chatMessage(1, 'user', 'Hi'), chatMessage(2, 'assistant', 'All done!')]))),
+    ]);
+
+    Native::test(ConversationShow::class, params: ['id' => 7])
+        ->set('draft', 'Hi')
+        ->call('send')
+        ->firePoll('tick')
+        ->assertSet('waiting', true)
+        ->firePoll('tick')
+        ->assertSet('waiting', true)
+        ->firePoll('tick')
+        ->assertSet('waiting', false)
+        ->assertSee('All done!');
+});
+
+it('offers a retry when the server says the reply failed', function () {
+    Http::fake([
+        '*/conversations/7/messages' => Http::response(replyState(chatConversation([chatMessage(1, 'user', 'Hi')]), replying: true), 202),
+        '*/conversations/7' => Http::sequence()
+            ->push(chatConversation([]))
+            ->push(replyState(chatConversation([chatMessage(1, 'user', 'Hi')]), error: 'Claude exited with code 1: Not logged in')),
+    ]);
+
+    Native::test(ConversationShow::class, params: ['id' => 7])
+        ->set('draft', 'Hi')
+        ->call('send')
+        ->firePoll('tick')
+        ->assertSet('waiting', true)
+        ->firePoll('tick')
+        ->assertSet('waiting', false)
+        ->assertSet('canRetry', true)
+        ->assertSee('Claude exited with code 1: Not logged in');
 });
 
 it('does not send a blank message', function () {

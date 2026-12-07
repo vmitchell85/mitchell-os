@@ -222,6 +222,20 @@ describe('ask', function () {
             ->error->toBe('Claude did not finish within 120 seconds.');
     });
 
+    it('closes off runs an earlier process never finished before starting a new one', function () {
+        config(['claude.timeout' => 120]);
+        fakeClaudeProcess(claudeFixture('ask-structured.json'));
+        $abandoned = ClaudeRun::factory()->create(['status' => ClaudeRunStatus::Running, 'created_at' => now()->subSeconds(421)]);
+        $stillGoing = ClaudeRun::factory()->create(['status' => ClaudeRunStatus::Running, 'created_at' => now()->subSeconds(60)]);
+
+        app(ClaudeCli::class)->ask(new ClaudeRequest('Name a fruit'));
+
+        expect($abandoned->fresh())
+            ->status->toBe(ClaudeRunStatus::Failed)
+            ->error->toBe('Interrupted before it finished.');
+        expect($stillGoing->fresh()->status)->toBe(ClaudeRunStatus::Running);
+    });
+
     it('records a succeeded run with the feature, user, model and usage', function () {
         fakeClaudeProcess(claudeFixture('ask-structured.json'));
         $user = User::factory()->create();
