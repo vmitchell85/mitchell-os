@@ -152,3 +152,20 @@ it('keeps a meal edited in skylight that was deleted here, restoring it', functi
     expect(localMeal('3001', '2026-10-12'))->trashed()->toBeFalse()->note->toBe('Double batch');
     expect($report->kept)->toBe(1);
 });
+
+it('compares snapshots field by field, since mysql reorders the keys of json columns', function () {
+    $skylight = syncedMeals();
+    Meal::query()->get()->each(fn (Meal $meal) => $meal->forceFill([
+        'skylight_snapshot' => array_reverse($meal->skylight_snapshot, preserve_keys: true),
+    ])->saveQuietly());
+    localMeal('3002', '2026-10-16')->delete();
+    unset($skylight->meals['3001']);
+
+    $report = syncMeals($skylight);
+
+    expect($skylight->meals['3002']['instances'])->toBe(['2026-10-09', '2026-10-23']);
+    expect(Meal::withTrashed()->where('name', 'Spaghetti bolognese')->exists())->toBeFalse();
+    expect($report->removedFromSkylight)->toBe(1);
+    expect($report->removedHere)->toBe(1);
+    expect($report->kept)->toBe(0);
+});

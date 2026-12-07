@@ -145,7 +145,7 @@ class SyncMeals
             return;
         }
 
-        if ($meal->syncableState() !== $meal->skylight_snapshot) {
+        if (! $this->isSameState($meal->syncableState(), $meal->skylight_snapshot)) {
             $this->createInSkylight($meal);
             $report->kept++;
 
@@ -163,7 +163,7 @@ class SyncMeals
     {
         [$remoteMeal, $date] = $occurrence;
 
-        if ($this->remoteState($remoteMeal, $date) !== $meal->skylight_snapshot) {
+        if (! $this->isSameState($this->remoteState($remoteMeal, $date), $meal->skylight_snapshot)) {
             $meal->restore();
             $this->merge($meal, $occurrence, $report);
             $report->kept++;
@@ -273,6 +273,28 @@ class SyncMeals
             'description' => $remoteMeal->description,
             'note' => $remoteMeal->note,
         ];
+    }
+
+    /**
+     * Compare field by field: the snapshot comes back from a JSON column,
+     * which (in MySQL) doesn't keep the keys in the order they were saved.
+     *
+     * @param  array{date: string, category: string, name: string, description: string, note: string}  $state
+     * @param  array{date: string, category: string, name: string, description: string, note: string}|null  $other
+     */
+    protected function isSameState(array $state, ?array $other): bool
+    {
+        if ($other === null) {
+            return false;
+        }
+
+        foreach (array_keys($state) as $field) {
+            if ($state[$field] !== ($other[$field] ?? null)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

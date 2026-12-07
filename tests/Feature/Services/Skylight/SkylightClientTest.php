@@ -90,6 +90,14 @@ it('plans a meal without sending empty optional fields', function () {
         ->toBe([['meal_category_id' => '503', 'date' => '2026-10-12', 'summary' => 'Spaghetti bolognese', 'note' => 'Double batch']]);
 });
 
+it('reads a planned meal that skylight returns wrapped in a one-item list', function () {
+    $mcp = new FakeMcpClient(['skylight_plan_meal' => [skylightFixture('meals')[0]]]);
+
+    $meal = (new SkylightClient($mcp))->planMeal('503', CarbonImmutable::parse('2026-10-12'), 'Spaghetti bolognese');
+
+    expect($meal->id)->toBe('3001');
+});
+
 it('changes and removes only the given occurrence of a meal', function () {
     $mcp = new FakeMcpClient(['skylight_update_meal' => [], 'skylight_delete_meal' => ['deleted' => '3002']]);
     $client = new SkylightClient($mcp);

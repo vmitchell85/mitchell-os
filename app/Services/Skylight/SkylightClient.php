@@ -216,6 +216,11 @@ class SkylightClient
     {
         $result = $this->mcp->callTool($tool, $arguments);
 
+        // Some tools (e.g. skylight_plan_meal) return the record wrapped in a one-item list.
+        if (is_array($result) && array_is_list($result) && count($result) === 1 && is_array($result[0])) {
+            $result = $result[0];
+        }
+
         if (! is_array($result) || array_is_list($result)) {
             throw new McpException("Skylight's [{$tool}] tool returned something other than a record.");
         }
